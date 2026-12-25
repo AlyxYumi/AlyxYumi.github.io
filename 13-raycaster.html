@@ -29,7 +29,15 @@
   .panel button{margin-top:18px;width:100%;padding:12px;background:#1d3550;border:1px solid #31567d;color:#dcecff;
     font:inherit;font-size:13px;letter-spacing:.2em;text-transform:uppercase;cursor:pointer}
   .panel button:hover{background:#28496d}
+  .panel button.ghost{margin-top:10px;background:transparent;border-color:#24374d;color:#8fa3b8}
+  .panel button.ghost:hover{background:#0e1621;color:#cfe3ff}
   .big{font-size:15px;letter-spacing:.1em;color:#ffd166}
+  .opts{margin:16px 0 2px;display:flex;flex-direction:column;gap:12px}
+  .opt{display:flex;align-items:center;gap:12px;font-size:12px;letter-spacing:.08em;color:#93a9c0}
+  .opt-name{width:56px;flex:none;white-space:nowrap}
+  .opt input[type=range]{flex:1;min-width:0;height:18px;margin:0;accent-color:#f5c518;cursor:pointer}
+  .opt-val{width:42px;flex:none;text-align:right;font-size:14px;color:#ffd166;font-variant-numeric:tabular-nums}
+  #result.hide{display:none}
 </style>
 </head>
 <body>
@@ -46,12 +54,34 @@
 <div id="veil"></div>
 <div id="screen">
   <div class="panel" id="panel">
-    <h1>射线迷宫</h1>
-    <div class="sub">RAYCASTING FPS · 只用 2D CANVAS</div>
-    <p>整张地图是一张 28×28 的网格，每一帧射出 240 条射线，全部画面都是逐列贴出来的。</p>
-    <p><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移动 · 鼠标转视角 · <kbd>左键</kbd> 射击 · <kbd>Shift</kbd> 冲刺 · <kbd>R</kbd> 重开</p>
-    <p>清掉所有会贴脸咬人的绿色家伙。</p>
-    <button id="go">点击开始</button>
+    <div id="menu">
+      <h1>射线迷宫</h1>
+      <div class="sub">RAYCASTING FPS · 只用 2D CANVAS</div>
+      <p>整张地图是一张 28×28 的网格，每一帧射出 240 条射线，全部画面都是逐列贴出来的。</p>
+      <p><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移动 · 鼠标转视角 · <kbd>左键</kbd> 射击 · <kbd>Shift</kbd> 冲刺 · <kbd>R</kbd> 重开</p>
+      <p>清掉所有会贴脸咬人的黄色家伙。</p>
+      <div class="opts">
+        <div class="opt">
+          <label class="opt-name" for="optHp">血量</label>
+          <input type="range" id="optHp" min="20" max="500" step="10" value="100">
+          <output class="opt-val" id="optHpVal" for="optHp">100</output>
+        </div>
+        <div class="opt">
+          <label class="opt-name" for="optEnemies">敌人数量</label>
+          <input type="range" id="optEnemies" min="1" max="20" step="1" value="8">
+          <output class="opt-val" id="optEnemiesVal" for="optEnemies">8</output>
+        </div>
+      </div>
+      <button id="go">点击开始</button>
+    </div>
+    <div id="result" class="hide">
+      <h1 id="resTitle"></h1>
+      <div class="sub" id="resSub"></div>
+      <p class="big" id="resBig"></p>
+      <p id="resTip"></p>
+      <button id="again">再来一局</button>
+      <button id="back" class="ghost">返回菜单</button>
+    </div>
   </div>
 </div>
 <script>
@@ -145,37 +175,63 @@
     c.width = 64; c.height = 64;
     const g = c.getContext("2d");
     const grd = g.createRadialGradient(28, 24, 3, 32, 38, 32);
-    grd.addColorStop(0, "#c9ffd8");
-    grd.addColorStop(.55, "#2fbf71");
-    grd.addColorStop(1, "#0a2e1c");
+    grd.addColorStop(0, "#fff7c4");
+    grd.addColorStop(.55, "#f5c518");
+    grd.addColorStop(1, "#4a3403");
     g.fillStyle = grd;
     g.beginPath(); g.ellipse(32, 38, 25, 24, 0, 0, Math.PI * 2); g.fill();
-    g.fillStyle = "#04130b";
+    g.fillStyle = "#201600";
     g.beginPath(); g.ellipse(23, 32, 5, 7, 0, 0, 7); g.fill();
     g.beginPath(); g.ellipse(41, 32, 5, 7, 0, 0, 7); g.fill();
-    g.fillStyle = "#eafff2";
+    g.fillStyle = "#fffbe8";
     g.beginPath(); g.arc(21, 29, 2, 0, 7); g.fill();
     g.beginPath(); g.arc(39, 29, 2, 0, 7); g.fill();
-    g.fillStyle = "#04130b";
+    g.fillStyle = "#201600";
     g.beginPath(); g.ellipse(32, 50, 8, 4, 0, 0, 7); g.fill();
     return c;
   }
   const slime = makeSlime();
 
   /* ================= 状态 ================= */
-  const P = { x: 2.5, y: 2.5, a: 0, hp: 100 };
+  const P = { x: 2.5, y: 2.5, a: 0, hp: 100, maxHp: 100 };
   let enemies = [], kills = 0, state = "menu", last = 0, now = 0;
   let recoil = 0, dmgFlash = 0, bobT = 0;
   const keys = Object.create(null);
 
-  const spawns = [[10.5, 2.5], [24.5, 24.5], [5.5, 21.5], [12.5, 24.5], [26.5, 8.5], [2.5, 16.5], [19.5, 9.5], [9.5, 12.5]];
+  /* 开局菜单里可调的参数 */
+  const LIMITS = { hpMin: 20, hpMax: 500, enemyMin: 1, enemyMax: 20 };
+  const cfg = { maxHp: 100, enemyCount: 8 };
+
+  const spawns = [[10.5, 2.5], [24.5, 22.5], [5.5, 21.5], [12.5, 24.5], [26.5, 8.5], [2.5, 16.5], [19.5, 9.5], [9.5, 12.5]];
+  const openCells = [];
+  for (let y = 1; y < MH - 1; y++) for (let x = 1; x < MW - 1; x++) if (!grid[y][x]) openCells.push([x + 0.5, y + 0.5]);
+
+  function pickSpawns(n) {
+    const chosen = [];
+    const preset = spawns.slice();
+    for (let i = preset.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const t = preset[i]; preset[i] = preset[j]; preset[j] = t;
+    }
+    for (const s of preset) { if (chosen.length >= n) break; chosen.push(s); }
+    if (chosen.length < n) {
+      const extras = openCells.filter(s => !chosen.some(c => c[0] === s[0] && c[1] === s[1]) && Math.hypot(s[0] - 2.5, s[1] - 2.5) > 3.5);
+      for (let i = extras.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const t = extras[i]; extras[i] = extras[j]; extras[j] = t;
+      }
+      for (const s of extras) { if (chosen.length >= n) break; chosen.push(s); }
+    }
+    return chosen;
+  }
 
   function reset() {
-    P.x = 2.5; P.y = 2.5; P.a = 0; P.hp = 100;
+    P.x = 2.5; P.y = 2.5; P.a = 0;
+    P.maxHp = cfg.maxHp; P.hp = cfg.maxHp;
     kills = 0; dmgFlash = 0; recoil = 0;
     enemies = [];
-    for (const [x, y] of spawns) {
-      if (!solid(x, y)) enemies.push({ x, y, hp: 100, atk: 0, seed: Math.random() * 6, hitT: 0, bob: 0 });
+    for (const [x, y] of pickSpawns(cfg.enemyCount)) {
+      enemies.push({ x, y, hp: 100, atk: 0, seed: Math.random() * 6, hitT: 0, bob: 0 });
     }
     document.getElementById("total").textContent = String(enemies.length);
     document.getElementById("kills").textContent = "0";
@@ -183,7 +239,7 @@
   }
 
   function updateHP() {
-    const v = Math.max(0, P.hp) / 100;
+    const v = Math.max(0, P.hp) / P.maxHp;
     document.getElementById("hpbar").style.transform = "scaleX(" + v + ")";
     document.getElementById("hptxt").textContent = String(Math.max(0, Math.round(P.hp)));
   }
@@ -383,28 +439,66 @@
 
   /* ================= 流程 ================= */
   const screen = document.getElementById("screen");
-  const panel = document.getElementById("panel");
+  const menu = document.getElementById("menu");
+  const result = document.getElementById("result");
+  const resTitle = document.getElementById("resTitle");
+  const resSub = document.getElementById("resSub");
+  const resBig = document.getElementById("resBig");
+  const resTip = document.getElementById("resTip");
+  const againBtn = document.getElementById("again");
+  const optHp = document.getElementById("optHp");
+  const optHpVal = document.getElementById("optHpVal");
+  const optEnemies = document.getElementById("optEnemies");
+  const optEnemiesVal = document.getElementById("optEnemiesVal");
+
+  function readOptions() {
+    const hp = Math.round(Number(optHp.value));
+    const n = Math.round(Number(optEnemies.value));
+    cfg.maxHp = Math.min(LIMITS.hpMax, Math.max(LIMITS.hpMin, isFinite(hp) ? hp : 100));
+    cfg.enemyCount = Math.min(LIMITS.enemyMax, Math.max(LIMITS.enemyMin, isFinite(n) ? n : 8));
+    optHpVal.textContent = String(cfg.maxHp);
+    optEnemiesVal.textContent = String(cfg.enemyCount);
+  }
+  optHp.addEventListener("input", readOptions);
+  optEnemies.addEventListener("input", readOptions);
+  readOptions();
 
   function gameOver(win) {
     state = win ? "win" : "dead";
     if (document.pointerLockElement) document.exitPointerLock();
-    panel.innerHTML = win
-      ? '<h1>清场</h1><div class="sub">SECTOR CLEAR</div><p class="big">你活下来了。</p>' +
-        '<p>再玩一次会重新随机敌人的出生点，路线完全不同。</p><button id="go">再来一局</button>'
-      : '<h1>被啃了</h1><div class="sub">YOU DIED</div><p class="big">击杀 ' + kills + ' 只。</p>' +
-        '<p>试试 Shift 冲刺绕后 —— 贴脸站着不动一定输。</p><button id="go">重来</button>';
+    resTitle.textContent = win ? "清场" : "被啃了";
+    resSub.textContent = win ? "SECTOR CLEAR" : "YOU DIED";
+    resBig.textContent = win ? "你活下来了。" : "击杀 " + kills + " 只。";
+    resTip.textContent = win
+      ? "再玩一次会重新随机敌人的出生点，路线完全不同。"
+      : "试试 Shift 冲刺绕后 —— 贴脸站着不动一定输。";
+    againBtn.textContent = win ? "再来一局" : "重来";
+    menu.classList.add("hide");
+    result.classList.remove("hide");
     screen.classList.remove("hide");
-    document.getElementById("go").addEventListener("click", start);
   }
 
   function start() {
+    readOptions();
     reset();
     state = "play";
     screen.classList.add("hide");
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
     cv.requestPointerLock && cv.requestPointerLock();
   }
 
+  function backToMenu() {
+    state = "menu";
+    result.classList.add("hide");
+    menu.classList.remove("hide");
+    screen.classList.remove("hide");
+    reset();
+    render();
+  }
+
   document.getElementById("go").addEventListener("click", start);
+  againBtn.addEventListener("click", start);
+  document.getElementById("back").addEventListener("click", backToMenu);
 
   /* ================= 输入 ================= */
   window.addEventListener("keydown", function (ev) {
