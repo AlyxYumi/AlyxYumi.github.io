@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>扫雷 · 21</title>
+<style>
+  :root{
+    --txt:#dbe7f5;--dim:#7f93ab;--accent:#ffd166;
+    --line:#1e2c42;--line2:#2c425f;--panel:#0b1320;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;min-height:100%}
+  body{
+    background:radial-gradient(1100px 640px at 50% -8%,#13223b 0%,#070b12 62%) fixed,#070b12;
+    color:var(--txt);font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif;
+    display:flex;justify-content:center;padding:24px 16px 34px;
+    -webkit-user-select:none;user-select:none;
+  }
+  #app{width:100%;max-width:1240px;display:flex;flex-direction:column;align-items:center}
+
+  header{text-align:center;margin-bottom:14px}
+  h1{margin:0;font-size:26px;letter-spacing:.34em;padding-left:.34em;font-weight:600;color:#f2f7ff}
+  .sub{margin-top:5px;font:11px ui-monospace,Consolas,monospace;letter-spacing:.22em;color:#5e7490}
+
+  .toolbar{display:flex;flex-wrap:wrap;gap:12px;justify-content:center;align-items:center;margin-bottom:12px}
+  .diffs{display:flex;gap:4px;background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:4px}
+  .diffs button{border:0;background:transparent;color:#8ea2ba;font:inherit;font-size:12px;
+    padding:7px 12px;border-radius:6px;cursor:pointer;letter-spacing:.06em;white-space:nowrap;
+    transition:background .14s,color .14s}
+  .diffs button span{font:10px ui-monospace,Consolas,monospace;opacity:.55;margin-left:3px}
+  .diffs button:hover{color:#dbe7f5}
+  .diffs button.on{background:#1b2c46;color:#fff;box-shadow:inset 0 0 0 1px #33517a}
+
+  .hud{display:flex;align-items:center;gap:9px}
+  .stat{display:flex;align-items:center;justify-content:center;gap:7px;background:var(--panel);
+    border:1px solid var(--line);border-radius:9px;padding:0 12px;height:42px;min-width:102px}
+  .stat .ico{font-size:14px;opacity:.9}
+  .stat b{font:700 19px/1 ui-monospace,Consolas,monospace;color:var(--accent);letter-spacing:.06em;
+    min-width:42px;text-align:center;font-variant-numeric:tabular-nums}
+  #reset{width:48px;height:42px;font-size:21px;line-height:1;background:#182840;border:1px solid var(--line2);
+    border-radius:9px;cursor:pointer;transition:transform .08s,background .15s}
+  #reset:hover{background:#22395a}
+  #reset:active{transform:scale(.92)}
+
+  .board-wrap{margin-top:4px;max-width:100%;overflow:auto;padding:10px;border-radius:13px;
+    background:linear-gradient(180deg,#0c1422,#09101b);
+    border:1px solid var(--line);
+    box-shadow:0 26px 70px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.035)}
+  #board{display:grid;grid-template-columns:repeat(var(--cols,9),var(--cell,30px));gap:2px}
+
+  .cell{position:relative;width:var(--cell,30px);height:var(--cell,30px);border-radius:calc(var(--cell,30px) * .15);
+    display:flex;align-items:center;justify-content:center;cursor:pointer;
+    font:700 calc(var(--cell,30px) * .52)/1 ui-monospace,Consolas,monospace;
+    background:linear-gradient(180deg,#2b3d57,#1c2b41);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.11),inset 0 -1px 0 rgba(0,0,0,.38);
+    color:#e6f0fb;transition:background .08s,transform .06s}
+  .cell:hover{background:linear-gradient(180deg,#35506f,#233954)}
+  .cell:active{transform:scale(.93)}
+  .cell.open,.cell.mine{background:#0f1826;box-shadow:inset 0 0 0 1px rgba(255,255,255,.035);cursor:default}
+  .cell.open:hover{background:#121d2e}
+  .cell.open:active{transform:none}
+  .cell.open{animation:pop .13s ease-out}
+  .cell.flag{font-size:calc(var(--cell,30px) * .5);background:linear-gradient(180deg,#30304d,#212137)}
+  .cell.flag:hover{background:linear-gradient(180deg,#3a3a5c,#282843)}
+  .cell.mine{font-size:calc(var(--cell,30px) * .5)}
+  .cell.boom{background:radial-gradient(circle at 50% 45%,#ff8a73,#a3241c 62%,#5c1214);
+    box-shadow:0 0 16px rgba(255,84,64,.65),inset 0 0 0 1px rgba(255,255,255,.18)}
+  .cell.wrong{background:repeating-linear-gradient(45deg,#3a1622,#3a1622 4px,#281018 4px,#281018 8px);opacity:.85}
+  .cell.n1{color:#5eb8ff}.cell.n2{color:#5be49b}.cell.n3{color:#ff7b72}.cell.n4{color:#b392ff}
+  .cell.n5{color:#ffb454}.cell.n6{color:#4fd8e8}.cell.n7{color:#e8eef6}.cell.n8{color:#9aa7b8}
+  .cell.winp{animation:wave .9s ease var(--wd,0ms) 1}
+  @keyframes pop{from{transform:scale(.78);opacity:.35}to{transform:none;opacity:1}}
+  @keyframes wave{50%{filter:brightness(1.85) saturate(1.3);background:#1c3a4f}}
+
+  .foot{margin-top:12px;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:12px;
+    font-size:12px;color:var(--dim);min-height:32px;text-align:center}
+  .msg{letter-spacing:.04em}
+  .msg.good{color:#7ee2a8}
+  .msg.bad{color:#ff8892}
+  .best{font:12px ui-monospace,Consolas,monospace;color:#93a9c2;white-space:nowrap}
+  #flagMode{font:inherit;font-size:12px;background:var(--panel);color:#8ea2ba;border:1px solid var(--line);
+    border-radius:8px;padding:6px 12px;cursor:pointer;transition:.15s}
+  #flagMode:hover{border-color:#3a5679;color:#c6d8ee}
+  #flagMode.on{background:#3a2b10;border-color:#80601d;color:#ffd166}
+  @media (max-width:560px){
+    body{padding:16px 10px 24px}
+    h1{font-size:22px}
+    .stat{min-width:88px}
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>扫雷</h1>
+    <div class="sub">MINESWEEPER · 左键挖开 · 右键插旗</div>
+  </header>
+
+  <div class="toolbar">
+    <div class="diffs" id="diffs">
+      <button type="button" data-diff="easy" class="on">初级<span>9×9 · 10</span></button>
+      <button type="button" data-diff="mid">中级<span>16×16 · 40</span></button>
+      <button type="button" data-diff="hard">高级<span>16×30 · 99</span></button>
+    </div>
+    <div class="hud">
+      <div class="stat" title="剩余雷数"><span class="ico">💣</span><b id="mineCount">010</b></div>
+      <button type="button" id="reset" title="重新开始 (R)">🙂</button>
+      <div class="stat" title="用时（秒）"><span class="ico">⏱</span><b id="timer">000</b></div>
+    </div>
+  </div>
+
+  <div class="board-wrap">
+    <div id="board"></div>
+  </div>
+
+  <div class="foot">
+    <span class="msg" id="msg">左键挖开 · 右键插旗 · 点已翻开的数字可快捷展开周围</span>
+    <span class="best" id="best">最佳 --</span>
+    <button type="button" id="flagMode" title="触屏或单手时开启">🚩 标记模式：关</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  /* ================= 配置 ================= */
+  const DIFFS = {
+    easy: { rows: 9,  cols: 9,  mines: 10, label: "初级" },
+    mid:  { rows: 16, cols: 16, mines: 40, label: "中级" },
+    hard: { rows: 16, cols: 30, mines: 99, label: "高级" }
+  };
+  const GAP = 2;
+
+  /* ================= DOM ================= */
+  const boardEl = document.getElementById("board");
+  const mineEl = document.getElementById("mineCount");
+  const timerEl = document.getElementById("timer");
+  const resetBtn = document.getElementById("reset");
+  const msgEl = document.getElementById("msg");
+  const bestEl = document.getElementById("best");
+  const flagBtn = document.getElementById("flagMode");
+  const diffBtns = Array.from(document.querySelectorAll("#diffs button"));
+
+  /* ================= 状态 ================= */
+  let diffKey = "easy";
+  let rows = 9, cols = 9, mines = 10;
+  let mine = new Uint8Array(0);
+  let open = new Uint8Array(0);
+  let flag = new Uint8Array(0);
+  let num = new Uint8Array(0);
+  let cellEls = [];
+  let state = "ready";            // ready | playing | won | lost
+  let openedCount = 0, flagCount = 0;
+  let t0 = 0, elapsed = 0, timerId = null;
+  let flagMode = false;
+
+  const pad3 = n => String(Math.max(0, n)).padStart(3, "0");
+
+  function setMsg(text, cls) {
+    msgEl.textContent = text;
+    msgEl.className = "msg" + (cls ? " " + cls : "");
+  }
+
+  function bestKey() { return "yumi_minesweeper_best_" + diffKey; }
+  function getBest() {
+    try {
+      const v = localStorage.getItem(bestKey());
+      return v == null ? null : Number(v);
+    } catch (e) { return null; }
+  }
+  function renderBest(flash) {
+    const b = getBest();
+    bestEl.textContent = (b == null || !isFinite(b)) ? "最佳 --" : "最佳 " + pad3(b) + " 秒" + (flash ? " · 新纪录！" : "");
+  }
+
+  function paintHud() {
+    mineEl.textContent = pad3(mines - flagCount);
+    timerEl.textContent = pad3(Math.min(999, elapsed));
+  }
+
+  /* ================= 布局 ================= */
+  function fitBoard() {
+    const availW = Math.min(window.innerWidth - 60, 1220);
+    const availH = Math.max(180, window.innerHeight - 262);
+    const cw = Math.floor((availW - GAP * (cols - 1)) / cols);
+    const ch = Math.floor((availH - GAP * (rows - 1)) / rows);
+    const size = Math.max(15, Math.min(34, cw, ch));
+    boardEl.style.setProperty("--cols", String(cols));
+    boardEl.style.setProperty("--cell", size + "px");
+  }
+
+  /* ================= 计时 ================= */
+  function tick() {
+    if (state !== "playing") return;
+    elapsed = Math.min(999, Math.floor((performance.now() - t0) / 1000));
+    timerEl.textContent = pad3(elapsed);
+  }
+  function startTimer() {
+    t0 = performance.now();
+    elapsed = 0;
+    timerId = setInterval(tick, 180);
+  }
+  function stopTimer(measure) {
+    if (timerId) { clearInterval(timerId); timerId = null; }
+    if (measure && state !== "ready") {
+      elapsed = Math.min(999, Math.floor((performance.now() - t0) / 1000));
+    }
+  }
+
+  /* ================= 新局 ================= */
+  function newGame(key) {
+    if (key && DIFFS[key]) diffKey = key;
+    const d = DIFFS[diffKey];
+    rows = d.rows; cols = d.cols; mines = d.mines;
+    const n = rows * cols;
+    mine = new Uint8Array(n);
+    open = new Uint8Array(n);
+    flag = new Uint8Array(n);
+    num = new Uint8Array(n);
+    openedCount = 0; flagCount = 0; elapsed = 0;
+    state = "ready";
+    if (timerId) { clearInterval(timerId); timerId = null; }
+
+    diffBtns.forEach(b => b.classList.toggle("on", b.dataset.diff === diffKey));
+    resetBtn.textContent = "🙂";
+    setMsg("左键挖开 · 右键插旗 · 点已翻开的数字可快捷展开周围");
+    renderBest(false);
+
+    const frag = document.createDocumentFragment();
+    cellEls = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const el = document.createElement("div");
+      el.className = "cell";
+      el.dataset.i = String(i);
+      cellEls[i] = el;
+      frag.appendChild(el);
+    }
+    boardEl.innerHTML = "";
+    boardEl.appendChild(frag);
+    fitBoard();
+    paintHud();
+  }
+
+  /* ================= 布雷 ================= */
+  function forEachNeighbor(i, fn) {
+    const r = Math.floor(i / cols), c = i % cols;
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        if (dr === 0 && dc === 0) continue;
+        const nr = r + dr, nc = c + dc;
+        if (nr >= 0 && nr < rows && nc >= 0 && nc < cols) fn(nr * cols + nc);
+      }
+    }
+  }
+
+  function placeMines(safeIdx) {
+    // 首次点击的格子及其周围 8 格全部安全
+    const blocked = new Uint8Array(rows * cols);
+    blocked[safeIdx] = 1;
+    forEachNeighbor(safeIdx, n => { blocked[n] = 1; });
+
+    const pool = [];
+    for (let i = 0; i < rows * cols; i++) if (!blocked[i]) pool.push(i);
+    // 部分洗牌，抽 mines 个雷
+    for (let i = 0; i < mines && i < pool.length; i++) {
+      const j = i + Math.floor(Math.random() * (pool.length - i));
+      const t = pool[i]; pool[i] = pool[j]; pool[j] = t;
+      mine[pool[i]] = 1;
+    }
+    // 计算周围雷数
+    for (let i = 0; i < rows * cols; i++) {
+      if (!mine[i]) continue;
+      forEachNeighbor(i, n => { num[n]++; });
+    }
+  }
+
+  /* ================= 渲染格子 ================= */
+  function paintCell(i) {
+    const el = cellEls[i];
+    el.className = "cell";
+    el.textContent = "";
+    el.style.removeProperty("--wd");
+    if (open[i]) {
+      el.classList.add("open");
+      if (num[i] > 0) {
+        el.textContent = String(num[i]);
+        el.classList.add("n" + num[i]);
+      }
+    } else if (flag[i]) {
+      el.classList.add("flag");
+      el.textContent = "🚩";
+    }
+  }
+
+  /* ================= 操作 ================= */
+  function reveal(idx) {
+    if (state === "won" || state === "lost") return;
+    if (idx < 0 || idx >= rows * cols) return;
+    if (open[idx] || flag[idx]) return;
+
+    if (state === "ready") {
+      placeMines(idx);
+      state = "playing";
+      startTimer();
+      setMsg("挖开所有安全格 · 当前：" + DIFFS[diffKey].label);
+    }
+    if (mine[idx]) { lose(idx); return; }
+
+    const stack = [idx];
+    while (stack.length) {
+      const i = stack.pop();
+      if (open[i] || flag[i]) continue;
+      open[i] = 1;
+      openedCount++;
+      paintCell(i);
+      if (num[i] === 0) {
+        forEachNeighbor(i, n => { if (!open[n] && !flag[n]) stack.push(n); });
+      }
+    }
+    if (openedCount === rows * cols - mines) win();
+  }
+
+  function toggleFlag(idx) {
+    if (state === "won" || state === "lost") return;
+    if (idx < 0 || idx >= rows * cols) return;
+    if (open[idx]) return;
+    if (flag[idx]) {
+      flag[idx] = 0; flagCount--;
+    } else {
+      if (flagCount >= mines) return;
+      flag[idx] = 1; flagCount++;
+    }
+    paintCell(idx);
+    paintHud();
+  }
+
+  function chord(idx) {
+    if (state !== "playing" || !open[idx] || num[idx] === 0) return;
+    let flags = 0;
+    forEachNeighbor(idx, n => { if (flag[n]) flags++; });
+    if (flags !== num[idx]) return;
+    const targets = [];
+    forEachNeighbor(idx, n => { if (!open[n] && !flag[n]) targets.push(n); });
+    for (const n of targets) {
+      if (state !== "playing") break;
+      reveal(n);
+    }
+  }
+
+  function lose(hitIdx) {
+    stopTimer(true);
+    state = "lost";
+    resetBtn.textContent = "😵";
+    for (let i = 0; i < rows * cols; i++) {
+      if (mine[i] && !flag[i] && !open[i]) {
+        const el = cellEls[i];
+        el.className = "cell mine";
+        el.textContent = "💣";
+      } else if (flag[i] && !mine[i]) {
+        cellEls[i].classList.add("wrong");
+      }
+    }
+    const hit = cellEls[hitIdx];
+    hit.className = "cell mine boom";
+    hit.textContent = "💥";
+    paintHud();
+    setMsg("踩雷了！用时 " + elapsed + " 秒 —— 点笑脸或按 R 再来一局", "bad");
+  }
+
+  function win() {
+    stopTimer(true);
+    state = "won";
+    resetBtn.textContent = "😎";
+    for (let i = 0; i < rows * cols; i++) {
+      if (mine[i] && !flag[i]) { flag[i] = 1; flagCount++; paintCell(i); }
+    }
+    paintHud();
+    let isRecord = false;
+    const best = getBest();
+    if (best == null || !isFinite(best) || elapsed < best) {
+      isRecord = true;
+      try { localStorage.setItem(bestKey(), String(elapsed)); } catch (e) {}
+    }
+    renderBest(isRecord);
+    // 安全带波浪高亮
+    for (let i = 0; i < rows * cols; i++) {
+      if (open[i]) {
+        const r = Math.floor(i / cols), c = i % cols;
+        cellEls[i].style.setProperty("--wd", String(((r + c) * 24) % 600));
+        cellEls[i].classList.add("winp");
+      }
+    }
+    setMsg("清场！" + DIFFS[diffKey].label + "用时 " + elapsed + " 秒" + (isRecord ? "，刷新最佳纪录！" : ""), "good");
+  }
+
+  /* ================= 事件 ================= */
+  boardEl.addEventListener("contextmenu", function (ev) {
+    ev.preventDefault();
+    const cell = ev.target.closest(".cell");
+    if (!cell) return;
+    toggleFlag(Number(cell.dataset.i));
+  });
+
+  boardEl.addEventListener("mousedown", function (ev) {
+    const cell = ev.target.closest(".cell");
+    if (!cell) return;
+    if (ev.button === 2) return;                 // 交给 contextmenu
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    const idx = Number(cell.dataset.i);
+    if (state === "won" || state === "lost") return;
+    if (flagMode) {
+      toggleFlag(idx);
+    } else if (open[idx] && num[idx] > 0) {
+      chord(idx);
+    } else {
+      reveal(idx);
+    }
+  });
+
+  resetBtn.addEventListener("click", function () { newGame(); });
+
+  diffBtns.forEach(function (b) {
+    b.addEventListener("click", function () { newGame(b.dataset.diff); });
+  });
+
+  flagBtn.addEventListener("click", function () {
+    flagMode = !flagMode;
+    flagBtn.classList.toggle("on", flagMode);
+    flagBtn.textContent = "🚩 标记模式：" + (flagMode ? "开" : "关");
+  });
+
+  window.addEventListener("keydown", function (ev) {
+    const k = ev.key.toLowerCase();
+    if (k === "r") { newGame(); }
+    else if (k === "1") { newGame("easy"); }
+    else if (k === "2") { newGame("mid"); }
+    else if (k === "3") { newGame("hard"); }
+    else if (k === "f") { flagBtn.click(); }
+  });
+
+  window.addEventListener("resize", fitBoard);
+
+  /* ================= 启动 ================= */
+  newGame("easy");
+})();
+</script>
+</body>
+</html>
