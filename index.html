@@ -23,6 +23,8 @@
   footer{color:#bbb;font-size:.8rem;margin-top:36px}
   .work-btn{display:inline-block;margin-top:16px;border:1px solid #111;padding:8px 20px;font-size:.9rem;color:#111;text-decoration:none;background:#fff;transition:background .15s,color .15s}
   .work-btn:hover{background:#111;color:#fff}
+  .work-row{display:flex;flex-wrap:wrap;gap:12px;margin-top:16px}
+  .work-row .work-btn{margin-top:0}
   #game{position:fixed;inset:0;background:rgba(255,255,255,.94);display:none;align-items:center;justify-content:center;z-index:50}
   #game.open{display:flex}
   #game .panel{width:min(340px,86vw);border:1px solid #111;padding:24px 22px;background:#fff;text-align:center}
@@ -48,14 +50,17 @@
 
   <section>
     <h2>项目</h2>
-    <a class="work-btn" href="yumi.html">游戏中心 →</a>
+    <div class="work-row">
+      <a class="work-btn" href="yumi.html">游戏中心 →</a>
+      <a class="work-btn" href="render-test.html">渲染测试 →</a>
+    </div>
   </section>
 
   <section>
     <h2>联系</h2>
     <div class="contact">
       <a href="https://github.com/AlyxYumi" target="_blank">GitHub</a>
-      <a href="https://space.bilibili.com/3706977265912740" target="_blank">B站</a>
+      <a href="https://space.bilibili.com/3706977265912740" target="_blank">Bilibili</a>
     </div>
   </section>
 
@@ -194,7 +199,7 @@
     // 切走标签页改标题
     var origTitle=document.title;
     document.addEventListener('visibilitychange',function(){
-      document.title=document.hidden?'(◕‿◕) 你去哪了':origTitle;
+      document.title=document.hidden?'我一直在看着你':origTitle;
     });
 
     // 双击空白处喷玉米粒
@@ -233,4 +238,5 @@
   </script>
 </body>
 </html>
+
 
