@@ -6,9 +6,10 @@
 <title>玉米</title>
 <style>
   *{box-sizing:border-box}
-  html{background:#fff;overflow-x:hidden}
+  html{background:#fafaf9;overflow-x:hidden}
   body{max-width:560px;margin:0 auto;padding:48px 20px;font-family:ui-serif,Georgia,"Noto Serif SC",serif;color:#111;line-height:1.9;position:relative;z-index:1}
-  canvas#bg{position:fixed;inset:0;z-index:0;pointer-events:none}
+  #bg{position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none;background:#fafaf9}
+  #bg canvas{display:block;width:100%;height:100%}
   p{margin:0}
   section{margin-bottom:36px}
   h2{font-size:.85rem;font-weight:400;letter-spacing:.2em;color:#999;margin:0 0 12px}
@@ -45,7 +46,7 @@
 </style>
 </head>
 <body>
-  <canvas id="bg"></canvas>
+  <div id="bg" aria-hidden="true"><canvas id="bgCanvas"></canvas></div>
   <div id="progress"></div>
 
   <section>
@@ -60,7 +61,7 @@
     <h2>联系</h2>
     <div class="contact">
       <a href="https://github.com/AlyxYumi" target="_blank">GitHub</a>
-      <a href="https://space.bilibili.com/3706977265912740" target="_blank">Bilibili</a>
+      <a href="https://space.bilibili.com/3706977265912740" target="_blank">B站</a>
     </div>
   </section>
 
@@ -87,58 +88,423 @@
       ss.forEach(function(s){s.classList.add('reveal');io.observe(s);});
     }
 
-    // 鼠标粒子（黑点黑线，向鼠标吸附）
-    var c=document.getElementById('bg'),ctx=c.getContext('2d'),
-        W=0,H=0,pts=[],mouse={x:-999,y:-999};
-    function resize(){
-      var dpr=Math.min(window.devicePixelRatio||1,2);
-      W=innerWidth;H=innerHeight;
-      c.width=W*dpr;c.height=H*dpr;c.style.width=W+'px';c.style.height=H+'px';
-      ctx.setTransform(dpr,0,0,dpr,0,0);
-      var n=Math.min(80,Math.floor(W*H/16000));
-      pts=[];
-      for(var a=0;a<n;a++)pts.push({x:Math.random()*W,y:Math.random()*H,vx:(Math.random()-.5)*.25,vy:(Math.random()-.5)*.25});
-    }
-    addEventListener('resize',resize);
-    addEventListener('mousemove',function(e){mouse.x=e.clientX;mouse.y=e.clientY;});
-    addEventListener('mouseleave',function(){mouse.x=-999;mouse.y=-999;});
-    resize();
-    function frame(){
-      ctx.clearRect(0,0,W,H);
-      var a,b;
-      for(a=0;a<pts.length;a++){
-        var p=pts[a];
-        p.x+=p.vx;p.y+=p.vy;
-        if(mouse.x>-500){
-          var dx=mouse.x-p.x,dy=mouse.y-p.y,dd=Math.hypot(dx,dy);
-          if(dd<180&&dd>.1){p.x+=dx/dd*.45;p.y+=dy/dd*.45;}
-        }
-        if(p.x<-10)p.x=W+10;if(p.x>W+10)p.x=-10;
-        if(p.y<-10)p.y=H+10;if(p.y>H+10)p.y=-10;
+    // 背景：等距方块网格（移植自 Aceternity UI Background Cubes Grid · IsometricCubes 默认配置）
+    // 性能要点：空闲/静止后彻底停掉 rAF，只留一个定时器等下一次自动波纹；指针路径零分配、不读布局；
+    // 只保留相机可见的 3 个面（顶点/索引减半）；持续掉帧时自动降低渲染分辨率。
+    (function(){
+      var container=document.getElementById('bg'),canvas=document.getElementById('bgCanvas');
+      if(!container||!canvas)return;
+      var gl=canvas.getContext('webgl2',{antialias:true,alpha:false,depth:true,stencil:false});
+      if(!gl)return;
+
+      // 组件默认参数
+      var cellSize=150,gap=.025,topColor='#fafaf9',leftColor='#e7e5e4',rightColor='#d6d3d1',
+          amplitude=.7,speed=7,damping=.08,idleRipples=true,idleDelay=1.5,glowColor='#a8a29e',glow=.5;
+
+      var SIM_HZ=120,STEP=1/SIM_HZ,BRUSH_RADIUS=1.1,PUSH_PER_CELL=.16,FLAT=.004;
+      var INDEX_COUNT=18; // 3 个可见面 × 6 个索引
+      var c2=Math.min(Math.pow(speed/SIM_HZ,2),.5);
+      var flowDrag=-Math.log(Math.min(Math.max(damping,1e-4),1));
+      var settleDrag=-Math.log(.02);
+      var flowPull=.8,settlePull=3.5;
+      var SETTLE_AFTER=.15,SETTLE_RAMP=.8;
+
+      // 着色器与组件源码一致（three 的 #include <colorspace_fragment> 换成等价的 linearToSRGB）
+      var isoVertexShader=`#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPosition;
+layout(location=1) in vec3 aNormal;
+layout(location=2) in vec2 aOffset;
+layout(location=3) in float aHeight;
+layout(location=4) in float aGlow;
+uniform mat4 uViewProj;
+uniform float uAmplitude;
+out vec3 vNormal;
+out float vHeight;
+out float vGlow;
+out float vDepth;
+void main(){
+  vec3 p=aPosition;
+  p.xz+=aOffset;
+  // 波峰柔和收圆；波谷不设限，沉得比波峰更深
+  float x=aHeight;
+  vHeight=mix(x*1.5,tanh(x),smoothstep(-0.6,0.6,x));
+  p.y+=vHeight*uAmplitude;
+  vNormal=aNormal;
+  vGlow=aGlow;
+  vDepth=aPosition.y;
+  gl_Position=uViewProj*vec4(p,1.0);
+}`;
+
+      var isoFragmentShader=`#version 300 es
+precision highp float;
+uniform vec3 uTop;
+uniform vec3 uLeft;
+uniform vec3 uRight;
+uniform vec3 uGlowColor;
+uniform float uGlow;
+in vec3 vNormal;
+in float vHeight;
+in float vGlow;
+in float vDepth;
+out vec4 fragColor;
+vec3 linearToSRGB(vec3 c){
+  return mix(pow(max(c,vec3(0.0)),vec3(0.41666))*1.055-0.055,c*12.92,vec3(lessThanEqual(c,vec3(0.0031308))));
+}
+void main(){
+  bool isTop=vNormal.y>0.5;
+  vec3 color=isTop?uTop:(abs(vNormal.x)>0.5?uLeft:uRight);
+  // 下沉的顶面稍微压暗，让波谷读得出来
+  if(isTop)color=mix(color,uLeft,clamp(-vHeight,0.0,1.0)*0.6);
+  // 辉光：顶面淡淡染色；侧面越靠近顶沿越亮
+  float glow=clamp(vGlow*uGlow,0.0,1.0);
+  float falloff=isTop?0.2:exp(vDepth*1.6)*0.6;
+  color=mix(color,uGlowColor,glow*falloff);
+  fragColor=vec4(linearToSRGB(color),1.0);
+}`;
+
+      function compile(type,src){
+        var sh=gl.createShader(type);
+        gl.shaderSource(sh,src);gl.compileShader(sh);
+        if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS)){console.error('bg shader:',gl.getShaderInfoLog(sh));gl.deleteShader(sh);return null;}
+        return sh;
       }
-      for(a=0;a<pts.length;a++){
-        for(b=a+1;b<pts.length;b++){
-          var e=pts[a],f=pts[b],dist=Math.hypot(e.x-f.x,e.y-f.y);
-          if(dist<80){
-            ctx.strokeStyle='rgba(0,0,0,'+((1-dist/80)*.10).toFixed(3)+')';
-            ctx.beginPath();ctx.moveTo(e.x,e.y);ctx.lineTo(f.x,f.y);ctx.stroke();
+      var vs=compile(gl.VERTEX_SHADER,isoVertexShader),fs=compile(gl.FRAGMENT_SHADER,isoFragmentShader);
+      if(!vs||!fs)return;
+      var program=gl.createProgram();
+      gl.attachShader(program,vs);gl.attachShader(program,fs);gl.linkProgram(program);
+      if(!gl.getProgramParameter(program,gl.LINK_STATUS)){console.error('bg program:',gl.getProgramInfoLog(program));return;}
+      gl.deleteShader(vs);gl.deleteShader(fs);
+      gl.useProgram(program);
+
+      // sRGB 十六进制 → 线性工作色彩空间（与 three 的 Color 一致）
+      function lin(hex){
+        var n=parseInt(hex.slice(1),16),out=[];
+        for(var s=16;s>=0;s-=8){
+          var v=((n>>s)&255)/255;
+          out.push(v<=.04045?v/12.92:Math.pow((v+.055)/1.055,2.4));
+        }
+        return out;
+      }
+      var U={};
+      ['uViewProj','uAmplitude','uTop','uLeft','uRight','uGlowColor','uGlow'].forEach(function(k){U[k]=gl.getUniformLocation(program,k);});
+      gl.uniform1f(U.uAmplitude,amplitude);
+      gl.uniform3fv(U.uTop,lin(topColor));
+      gl.uniform3fv(U.uLeft,lin(leftColor));
+      gl.uniform3fv(U.uRight,lin(rightColor));
+      gl.uniform3fv(U.uGlowColor,lin(glowColor));
+      gl.uniform1f(U.uGlow,glow);
+
+      var tc=parseInt(topColor.slice(1),16);
+      gl.clearColor(((tc>>16)&255)/255,((tc>>8)&255)/255,(tc&255)/255,1);
+      gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);
+      gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);gl.frontFace(gl.CCW);
+
+      // 相机：正交、沿 (1,1,1) 对角线看向原点（正等距视角）
+      var R3=1/Math.sqrt(3),R2=1/Math.sqrt(2);
+      var camZ=[R3,R3,R3],camX=[R2,0,-R2];
+      var camY=[
+        camZ[1]*camX[2]-camZ[2]*camX[1],
+        camZ[2]*camX[0]-camZ[0]*camX[2],
+        camZ[0]*camX[1]-camZ[1]*camX[0]
+      ];
+      var eye=10;
+      var view=new Float32Array([
+        camX[0],camY[0],camZ[0],0,
+        camX[1],camY[1],camZ[1],0,
+        camX[2],camY[2],camZ[2],0,
+        -eye*(camX[0]+camX[1]+camX[2]),-eye*(camY[0]+camY[1]+camY[2]),-eye*(camZ[0]+camZ[1]+camZ[2]),1
+      ]);
+      function mul4(a,b){
+        var o=new Float32Array(16);
+        for(var c=0;c<4;c++)for(var r=0;r<4;r++){
+          o[c*4+r]=a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3];
+        }
+        return o;
+      }
+      var camHalfW=1,camHalfH=1,viewProj=null;
+      function updateProjection(width,viewHeight){
+        // 一块方砖的顶面在屏幕上宽 sqrt(2) 个世界单位
+        var scale=cellSize/Math.SQRT2;
+        var camL=-width/2/scale,camR=width/2/scale,camT=viewHeight/2/scale,camB=-viewHeight/2/scale;
+        camHalfW=(camR-camL)/2;camHalfH=(camT-camB)/2;
+        var far=100;
+        var w=1/(camR-camL),h=1/(camT-camB),p=1/(2*far);
+        var P=new Float32Array([
+          2*w,0,0,0,
+          0,2*h,0,0,
+          0,0,-2*p,0,
+          -(camR+camL)*w,-(camT+camB)*h,0,1
+        ]);
+        viewProj=mul4(P,view);
+      }
+
+      // 单位盒子只建相机看得到的 3 个面（+x、+y、+z）：
+      // 相机固定在 (1,1,1) 方向，-x/-y/-z 三面永远是背面，原本也会被剔除，省掉一半顶点和索引。
+      // 宽 1-gap、高 16、顶面在 y=0 向下延伸，与 THREE.BoxGeometry(...).translate(0,-8,0) 一致
+      function buildBox(width,hgt,depth){
+        var pos=[],nor=[],idx=[];
+        function plane(u,v,w,udir,vdir,pw,ph,pd){
+          var base=pos.length/3;
+          for(var iy=0;iy<2;iy++){
+            var y=iy*ph-ph/2;
+            for(var ix=0;ix<2;ix++){
+              var x=ix*pw-pw/2,vec=[0,0,0];
+              vec[u]=x*udir;vec[v]=y*vdir;vec[w]=pd/2;
+              pos.push(vec[0],vec[1],vec[2]);
+              vec=[0,0,0];vec[w]=pd>0?1:-1;
+              nor.push(vec[0],vec[1],vec[2]);
+            }
+          }
+          idx.push(base,base+2,base+1,base+2,base+3,base+1);
+        }
+        plane(2,1,0,-1,-1,depth,hgt,width);    // +x → uLeft
+        plane(0,2,1, 1, 1,width,depth,hgt);    // +y → 顶面
+        plane(0,1,2, 1,-1,width,hgt,depth);    // +z → uRight
+        for(var k=1;k<pos.length;k+=3)pos[k]-=8;
+        return {positions:new Float32Array(pos),normals:new Float32Array(nor),indices:new Uint16Array(idx)};
+      }
+
+      var size=0,height=null,velocity=null,lastHeight=null,glowField=null,display=null,mesh=null;
+      function build(count){
+        if(mesh){
+          gl.deleteVertexArray(mesh.vao);
+          gl.deleteBuffer(mesh.pos);gl.deleteBuffer(mesh.nor);gl.deleteBuffer(mesh.idx);
+          gl.deleteBuffer(mesh.off);gl.deleteBuffer(mesh.hbuf);gl.deleteBuffer(mesh.gbuf);
+        }
+        size=count;
+        var n=size*size;
+        height=new Float32Array(n);velocity=new Float32Array(n);
+        lastHeight=new Float32Array(n);glowField=new Float32Array(n);display=new Float32Array(n);
+        // 高柱体：再深的波谷也不会露出方块底面
+        var box=buildBox(1-gap,16,1-gap);
+        var offsets=new Float32Array(n*2),half=(size-1)/2;
+        for(var i=0;i<size;i++)for(var j=0;j<size;j++){
+          var k=(i*size+j)*2;
+          offsets[k]=i-half;offsets[k+1]=j-half;
+        }
+        var vao=gl.createVertexArray();
+        mesh={vao:vao,pos:gl.createBuffer(),nor:gl.createBuffer(),idx:gl.createBuffer(),off:gl.createBuffer(),hbuf:gl.createBuffer(),gbuf:gl.createBuffer()};
+        gl.bindVertexArray(vao);
+        gl.bindBuffer(gl.ARRAY_BUFFER,mesh.pos);gl.bufferData(gl.ARRAY_BUFFER,box.positions,gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
+        gl.bindBuffer(gl.ARRAY_BUFFER,mesh.nor);gl.bufferData(gl.ARRAY_BUFFER,box.normals,gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,3,gl.FLOAT,false,0,0);
+        gl.bindBuffer(gl.ARRAY_BUFFER,mesh.off);gl.bufferData(gl.ARRAY_BUFFER,offsets,gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,2,gl.FLOAT,false,0,0);gl.vertexAttribDivisor(2,1);
+        gl.bindBuffer(gl.ARRAY_BUFFER,mesh.hbuf);gl.bufferData(gl.ARRAY_BUFFER,display,gl.DYNAMIC_DRAW);
+        gl.enableVertexAttribArray(3);gl.vertexAttribPointer(3,1,gl.FLOAT,false,0,0);gl.vertexAttribDivisor(3,1);
+        gl.bindBuffer(gl.ARRAY_BUFFER,mesh.gbuf);gl.bufferData(gl.ARRAY_BUFFER,glowField,gl.DYNAMIC_DRAW);
+        gl.enableVertexAttribArray(4);gl.vertexAttribPointer(4,1,gl.FLOAT,false,0,0);gl.vertexAttribDivisor(4,1);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,mesh.idx);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,box.indices,gl.STATIC_DRAW);
+        gl.bindVertexArray(null);
+      }
+
+      // ---- 运行状态：静止后彻底休眠（不再请求 rAF），由指针事件或定时器唤醒 ----
+      var awake=true,running=false,wakeTimer=0,lastTime=0,slowFrames=0,warmup=0;
+      var rectL=0,rectT=0,rectW=1,rectH=1; // 容器位置缓存，pointermove 不再触发 getBoundingClientRect
+      var dprScale=1,pixelRatio=1;         // 自适应分辨率：默认 1（= 组件原始的 devicePixelRatio≤2）
+      var reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)');
+      function idleAllowed(){return idleRipples&&!reducedMotion.matches;}
+
+      function resize(){
+        var width=container.clientWidth,viewHeight=container.clientHeight;
+        if(!width||!viewHeight)return;
+        var r=container.getBoundingClientRect();
+        rectL=r.left;rectT=r.top;rectW=r.width||1;rectH=r.height||1;
+        var pr=Math.max(1,Math.min(window.devicePixelRatio||1,2)*dprScale);
+        var cw=Math.floor(width*pr),ch=Math.floor(viewHeight*pr);
+        var changed=false;
+        if(canvas.width!==cw||canvas.height!==ch){canvas.width=cw;canvas.height=ch;changed=true;}
+        pixelRatio=pr;
+        updateProjection(width,viewHeight);
+        var needed=Math.ceil(((width+viewHeight*2)/cellSize)*1.1)+4;
+        if(needed>size){build(needed);changed=true;}
+        // 尺寸真的变了才唤醒重绘（ResizeObserver 初次观察可能重复回调，不空跑一帧）
+        if(changed&&!running)wake();
+      }
+
+      // 在分数格坐标处以高斯分布向速度场注入推力
+      function brush(gx,gz,strength,radius){
+        if(radius===undefined)radius=BRUSH_RADIUS;
+        var reach=Math.ceil(radius*3),inv=1/(2*radius*radius);
+        var ci=Math.round(gx),cj=Math.round(gz);
+        for(var i=Math.max(1,ci-reach);i<=Math.min(size-2,ci+reach);i++){
+          for(var j=Math.max(1,cj-reach);j<=Math.min(size-2,cj+reach);j++){
+            var dx=i-gx,dz=j-gz;
+            velocity[i*size+j]-=strength*Math.exp(-(dx*dx+dz*dz)*inv);
+          }
+        }
+        awake=true;
+      }
+
+      // 屏幕 NDC → 地面 y=0 的交点（正交相机，与 THREE.Raycaster 结果一致），结果写入 hitX/hitZ，零分配
+      var hitX=0,hitZ=0;
+      function groundFromNdc(nx,ny){
+        var xv=nx*camHalfW,yv=ny*camHalfH;
+        var ox=eye+camX[0]*xv+camY[0]*yv;
+        var oy=eye+camX[1]*xv+camY[1]*yv;
+        var oz=eye+camX[2]*xv+camY[2]*yv;
+        var t=oy/camZ[1];
+        hitX=ox-camZ[0]*t;hitZ=oz-camZ[2]*t;
+      }
+
+      var hasTarget=false,tx=0,tz=0,hasBrush=false,bax=0,baz=0;
+      var idleTime=0,quietTime=0,idleTimer=0,autoMode=false,lastEnergy=0,accumulator=0;
+
+      // 监听 window，页面内容盖在画布上也不挡水波
+      function onPointerMove(e){
+        if(!mesh)return;
+        var nx=((e.clientX-rectL)/rectW)*2-1;
+        var ny=-((e.clientY-rectT)/rectH)*2+1;
+        if(!(Math.abs(nx)<=1&&Math.abs(ny)<=1)){hasTarget=false;hasBrush=false;return;}
+        groundFromNdc(nx,ny);
+        var half=(size-1)/2;
+        tx=hitX+half;tz=hitZ+half;hasTarget=true;
+        idleTime=0;quietTime=0;autoMode=false;
+        if(!running)wake();
+      }
+
+      // 沿指针上一帧到这一帧的路径拖动刷子
+      function applyPointer(){
+        if(!hasTarget)return;
+        if(!hasBrush){bax=tx;baz=tz;hasBrush=true;return;}
+        var dx=tx-bax,dz=tz-baz,distance=Math.sqrt(dx*dx+dz*dz);
+        if(distance<.01)return;
+        var samples=Math.ceil(distance/.35);
+        var push=Math.min(distance,3)*PUSH_PER_CELL/samples;
+        for(var s=1;s<=samples;s++)brush(bax+dx*s/samples,baz+dz*s/samples,push);
+        bax=tx;baz=tz;
+      }
+
+      function step(){
+        var N=size,h=height,v=velocity,g=glowField;
+        var ramp=autoMode?0:Math.min(Math.max((idleTime-SETTLE_AFTER)/SETTLE_RAMP,0),1);
+        var s=ramp*ramp*(3-2*ramp);
+        var keep=Math.exp(-(flowDrag+(settleDrag-flowDrag)*s)/SIM_HZ);
+        var relax=Math.exp(-(flowPull+(settlePull-flowPull)*s)/SIM_HZ);
+        lastHeight.set(h);
+        var i,j,k,row;
+        for(i=1;i<N-1;i++){
+          row=i*N;
+          for(j=1;j<N-1;j++){
+            k=row+j;
+            // 九点拉普拉斯：波前更圆，且没有沿网格的棋盘噪声
+            var edges=h[k-1]+h[k+1]+h[k-N]+h[k+N];
+            var corners=h[k-N-1]+h[k-N+1]+h[k+N-1]+h[k+N+1];
+            var laplacian=(4*edges+corners-20*h[k])/6;
+            v[k]=(v[k]+c2*laplacian)*keep;
+          }
+        }
+        for(k=0;k<h.length;k++)h[k]=(h[k]+v[k])*relax;
+        // 辉光向着局部波能缓动：亮起快，褪去慢
+        for(i=1;i<N-1;i++){
+          row=i*N;
+          for(j=1;j<N-1;j++){
+            k=row+j;
+            var energy=(Math.abs(h[k])*4+Math.abs(h[k-1])+Math.abs(h[k+1])+Math.abs(h[k-N])+Math.abs(h[k+N]))*.125;
+            g[k]+=(energy-g[k])*(energy>g[k]?.08:.015);
           }
         }
       }
-      if(mouse.x>-500){
-        for(a=0;a<pts.length;a++){
-          var q=pts[a],dq=Math.hypot(mouse.x-q.x,mouse.y-q.y);
-          if(dq<140){
-            ctx.strokeStyle='rgba(0,0,0,'+((1-dq/140)*.16).toFixed(3)+')';
-            ctx.beginPath();ctx.moveTo(mouse.x,mouse.y);ctx.lineTo(q.x,q.y);ctx.stroke();
-          }
-        }
+
+      function draw(){
+        gl.viewport(0,0,canvas.width,canvas.height);
+        gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+        gl.uniformMatrix4fv(U.uViewProj,false,viewProj);
+        gl.bindVertexArray(mesh.vao);
+        gl.drawElementsInstanced(gl.TRIANGLES,INDEX_COUNT,gl.UNSIGNED_SHORT,0,size*size);
+        gl.bindVertexArray(null);
       }
-      ctx.fillStyle='rgba(0,0,0,.35)';
-      for(a=0;a<pts.length;a++){ctx.beginPath();ctx.arc(pts[a].x,pts[a].y,1.6,0,Math.PI*2);ctx.fill();}
-      requestAnimationFrame(frame);
-    }
-    requestAnimationFrame(frame);
+
+      function update(delta){
+        if(!mesh)return;
+        idleTime+=delta;
+        // 只有网格保持平整静止 idleDelay 秒后，自动波纹才会开始
+        quietTime=!autoMode&&idleTime>SETTLE_AFTER&&lastEnergy<FLAT?quietTime+delta:0;
+        if(idleRipples&&!reducedMotion.matches&&!autoMode&&quietTime>idleDelay)autoMode=true;
+        if(autoMode){
+          idleTimer+=delta;
+          if(idleTimer>1.8){
+            idleTimer=0;
+            var spread=size*.15;
+            brush(size/2+(Math.random()-.5)*spread*2,size/2+(Math.random()-.5)*spread*2,.28,1.8);
+          }
+        }else{
+          idleTimer=1.8;
+        }
+        applyPointer();
+        if(!awake){lastEnergy=0;return;}
+        accumulator=Math.min(accumulator+delta,STEP*8);
+        while(accumulator>=STEP){step();accumulator-=STEP;}
+        // 混合最近两次模拟状态，任意刷新率下运动都顺滑
+        var alpha=accumulator/STEP,wave=0,light=0;
+        var h=height,v=velocity,g=glowField,lh=lastHeight,d=display,len=h.length,k;
+        for(k=0;k<len;k++){
+          var hk=h[k];
+          d[k]=lh[k]+(hk-lh[k])*alpha;
+          var w1=Math.abs(hk),w2=Math.abs(v[k])*20;
+          if(w1>wave)wave=w1;
+          if(w2>wave)wave=w2;
+          if(g[k]>light)light=g[k];
+        }
+        gl.bindBuffer(gl.ARRAY_BUFFER,mesh.hbuf);gl.bufferSubData(gl.ARRAY_BUFFER,0,d);
+        gl.bindBuffer(gl.ARRAY_BUFFER,mesh.gbuf);gl.bufferSubData(gl.ARRAY_BUFFER,0,g);
+        draw();
+        lastEnergy=wave;
+        var energy=wave>light?wave:light;
+        // 表面完全平静后停止渲染，进入休眠（下一次推动/自动波纹会把它唤醒）
+        if(energy<1e-4)awake=false;
+      }
+
+      // 休眠：不再请求 rAF，只留一个 setTimeout 等下一次自动波纹（与原来逐帧空等的时机等价）
+      function sleep(){
+        lastTime=0;
+        if(wakeTimer){clearTimeout(wakeTimer);wakeTimer=0;}
+        if(!idleAllowed())return;
+        var wait=autoMode?1.8-idleTimer:(idleDelay-quietTime)+(idleTime>SETTLE_AFTER?0:SETTLE_AFTER-idleTime);
+        if(wait<.05)wait=.05;
+        wakeTimer=setTimeout(idleWake,wait*1000);
+      }
+      function idleWake(){
+        wakeTimer=0;
+        if(!idleAllowed())return;
+        autoMode=true;idleTimer=2; // 下一帧立即落下一圈随机波纹
+        wake();
+      }
+      function scheduleFrame(){
+        if(running)return;
+        running=true;
+        requestAnimationFrame(frame);
+      }
+      function wake(){
+        if(wakeTimer){clearTimeout(wakeTimer);wakeTimer=0;}
+        awake=true;lastTime=0;
+        scheduleFrame();
+      }
+      function frame(now){
+        running=false;
+        var raw=lastTime?now-lastTime:0;
+        var delta=raw?Math.min(raw/1000,.1):0;
+        lastTime=now;
+        // 帧时间监测：连续掉帧（<~35fps）才逐级降低渲染分辨率，正常设备保持组件原始的 2x 上限
+        if(raw&&pixelRatio>1){
+          if(warmup>10){
+            if(raw>28)slowFrames++;else slowFrames=Math.max(0,slowFrames-2);
+            if(slowFrames>=24){slowFrames=0;warmup=0;dprScale*=.8;resize();}
+          }else warmup++;
+        }
+        update(delta);
+        if(awake)scheduleFrame();else sleep();
+      }
+
+      function onMotionChange(){if(!running)sleep();}
+      if(reducedMotion.addEventListener)reducedMotion.addEventListener('change',onMotionChange);
+      else if(reducedMotion.addListener)reducedMotion.addListener(onMotionChange);
+      window.addEventListener('pointermove',onPointerMove,{passive:true});
+      new ResizeObserver(resize).observe(container);
+      resize();
+    })();
 
     // 小游戏
     var game=document.getElementById('game'),marker=document.getElementById('marker'),
@@ -199,7 +565,7 @@
     // 切走标签页改标题
     var origTitle=document.title;
     document.addEventListener('visibilitychange',function(){
-      document.title=document.hidden?'我一直在看着你':origTitle;
+      document.title=document.hidden?'(◕‿◕) 你去哪了':origTitle;
     });
 
     // 双击空白处喷玉米粒
@@ -238,5 +604,3 @@
   </script>
 </body>
 </html>
-
-
