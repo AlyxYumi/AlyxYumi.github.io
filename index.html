@@ -8,7 +8,7 @@
   *{box-sizing:border-box}
   html{background:#fafaf9;overflow-x:hidden}
   body{max-width:560px;margin:0 auto;padding:48px 20px;font-family:ui-serif,Georgia,"Noto Serif SC",serif;color:#111;line-height:1.9;position:relative;z-index:1}
-  #bg{position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none;background:#fafaf9}
+  #bg{position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none;background:#fafaf9;contain:strict}
   #bg canvas{display:block;width:100%;height:100%}
   p{margin:0}
   section{margin-bottom:36px}
@@ -61,7 +61,7 @@
     <h2>联系</h2>
     <div class="contact">
       <a href="https://github.com/AlyxYumi" target="_blank">GitHub</a>
-      <a href="https://space.bilibili.com/3706977265912740" target="_blank">B站</a>
+      <a href="https://space.bilibili.com/3706977265912740" target="_blank">Bilibili</a>
     </div>
   </section>
 
@@ -89,20 +89,25 @@
     }
 
     // 背景：等距方块网格（移植自 Aceternity UI Background Cubes Grid · IsometricCubes 默认配置）
-    // 性能要点：空闲/静止后彻底停掉 rAF，只留一个定时器等下一次自动波纹；指针路径零分配、不读布局；
-    // 只保留相机可见的 3 个面（顶点/索引减半）；持续掉帧时自动降低渲染分辨率。
+    // 极致性能要点：
+    //  1) 静止/空闲后彻底休眠：不请求 rAF，只留一个定时器等下一次自动波纹；标签页隐藏时不排定时器
+    //  2) 动态帧率节流：按最大运动速度换算屏幕位移，位移微小时自动降帧（每帧位移仍 <0.3px，肉眼无差）
+    //  3) 只建相机可见的 3 个面（顶点/索引减半）；高度+辉光合并成一个 vec2 实例属性，每帧只上传一次
+    //  4) 持续掉帧时自动降低渲染分辨率；指针路径零分配、不读布局；矩阵/视口只在尺寸变化时提交
     (function(){
       var container=document.getElementById('bg'),canvas=document.getElementById('bgCanvas');
       if(!container||!canvas)return;
       var gl=canvas.getContext('webgl2',{antialias:true,alpha:false,depth:true,stencil:false});
       if(!gl)return;
 
-      // 组件默认参数
-      var cellSize=150,gap=.025,topColor='#fafaf9',leftColor='#e7e5e4',rightColor='#d6d3d1',
+      // 组件默认参数（gap 由原组件 0.025 改为 0：方块 1×1 紧贴，不留缝隙）
+      var cellSize=150,gap=0,topColor='#fafaf9',leftColor='#e7e5e4',rightColor='#d6d3d1',
           amplitude=.7,speed=7,damping=.08,idleRipples=true,idleDelay=1.5,glowColor='#a8a29e',glow=.5;
 
       var SIM_HZ=120,STEP=1/SIM_HZ,BRUSH_RADIUS=1.1,PUSH_PER_CELL=.16,FLAT=.004;
       var INDEX_COUNT=18; // 3 个可见面 × 6 个索引
+      // 速度 → 60fps 下每帧屏幕位移（CSS px）：vHeight 斜率 1.5 × amplitude × 相机上方向 0.8165 × 每世界单位像素数 × 1/60
+      var PX_PER_FRAME=1.5*amplitude*.8165*(cellSize/Math.SQRT2)/60;
       var c2=Math.min(Math.pow(speed/SIM_HZ,2),.5);
       var flowDrag=-Math.log(Math.min(Math.max(damping,1e-4),1));
       var settleDrag=-Math.log(.02);
@@ -115,8 +120,7 @@ precision highp float;
 layout(location=0) in vec3 aPosition;
 layout(location=1) in vec3 aNormal;
 layout(location=2) in vec2 aOffset;
-layout(location=3) in float aHeight;
-layout(location=4) in float aGlow;
+layout(location=3) in vec2 aData;
 uniform mat4 uViewProj;
 uniform float uAmplitude;
 out vec3 vNormal;
@@ -127,11 +131,11 @@ void main(){
   vec3 p=aPosition;
   p.xz+=aOffset;
   // 波峰柔和收圆；波谷不设限，沉得比波峰更深
-  float x=aHeight;
+  float x=aData.x;
   vHeight=mix(x*1.5,tanh(x),smoothstep(-0.6,0.6,x));
   p.y+=vHeight*uAmplitude;
   vNormal=aNormal;
-  vGlow=aGlow;
+  vGlow=aData.y;
   vDepth=aPosition.y;
   gl_Position=uViewProj*vec4(p,1.0);
 }`;
@@ -237,6 +241,7 @@ void main(){
           -(camR+camL)*w,-(camT+camB)*h,0,1
         ]);
         viewProj=mul4(P,view);
+        gl.uniformMatrix4fv(U.uViewProj,false,viewProj); // 矩阵只在尺寸变化时提交一次
       }
 
       // 单位盒子只建相机看得到的 3 个面（+x、+y、+z）：
@@ -265,17 +270,18 @@ void main(){
         return {positions:new Float32Array(pos),normals:new Float32Array(nor),indices:new Uint16Array(idx)};
       }
 
-      var size=0,height=null,velocity=null,lastHeight=null,glowField=null,display=null,mesh=null;
+      var size=0,height=null,velocity=null,lastHeight=null,glowField=null,data=null,mesh=null;
       function build(count){
         if(mesh){
           gl.deleteVertexArray(mesh.vao);
           gl.deleteBuffer(mesh.pos);gl.deleteBuffer(mesh.nor);gl.deleteBuffer(mesh.idx);
-          gl.deleteBuffer(mesh.off);gl.deleteBuffer(mesh.hbuf);gl.deleteBuffer(mesh.gbuf);
+          gl.deleteBuffer(mesh.off);gl.deleteBuffer(mesh.dbuf);
         }
         size=count;
         var n=size*size;
         height=new Float32Array(n);velocity=new Float32Array(n);
-        lastHeight=new Float32Array(n);glowField=new Float32Array(n);display=new Float32Array(n);
+        lastHeight=new Float32Array(n);glowField=new Float32Array(n);
+        data=new Float32Array(n*2); // [height, glow] 交错，一个 vec2 实例属性
         // 高柱体：再深的波谷也不会露出方块底面
         var box=buildBox(1-gap,16,1-gap);
         var offsets=new Float32Array(n*2),half=(size-1)/2;
@@ -284,24 +290,22 @@ void main(){
           offsets[k]=i-half;offsets[k+1]=j-half;
         }
         var vao=gl.createVertexArray();
-        mesh={vao:vao,pos:gl.createBuffer(),nor:gl.createBuffer(),idx:gl.createBuffer(),off:gl.createBuffer(),hbuf:gl.createBuffer(),gbuf:gl.createBuffer()};
-        gl.bindVertexArray(vao);
+        mesh={vao:vao,pos:gl.createBuffer(),nor:gl.createBuffer(),idx:gl.createBuffer(),off:gl.createBuffer(),dbuf:gl.createBuffer()};
+        gl.bindVertexArray(vao); // 之后一直保持绑定，每帧绘制不再重复 bindVertexArray
         gl.bindBuffer(gl.ARRAY_BUFFER,mesh.pos);gl.bufferData(gl.ARRAY_BUFFER,box.positions,gl.STATIC_DRAW);
         gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
         gl.bindBuffer(gl.ARRAY_BUFFER,mesh.nor);gl.bufferData(gl.ARRAY_BUFFER,box.normals,gl.STATIC_DRAW);
         gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,3,gl.FLOAT,false,0,0);
         gl.bindBuffer(gl.ARRAY_BUFFER,mesh.off);gl.bufferData(gl.ARRAY_BUFFER,offsets,gl.STATIC_DRAW);
         gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,2,gl.FLOAT,false,0,0);gl.vertexAttribDivisor(2,1);
-        gl.bindBuffer(gl.ARRAY_BUFFER,mesh.hbuf);gl.bufferData(gl.ARRAY_BUFFER,display,gl.DYNAMIC_DRAW);
-        gl.enableVertexAttribArray(3);gl.vertexAttribPointer(3,1,gl.FLOAT,false,0,0);gl.vertexAttribDivisor(3,1);
-        gl.bindBuffer(gl.ARRAY_BUFFER,mesh.gbuf);gl.bufferData(gl.ARRAY_BUFFER,glowField,gl.DYNAMIC_DRAW);
-        gl.enableVertexAttribArray(4);gl.vertexAttribPointer(4,1,gl.FLOAT,false,0,0);gl.vertexAttribDivisor(4,1);
+        gl.bindBuffer(gl.ARRAY_BUFFER,mesh.dbuf);gl.bufferData(gl.ARRAY_BUFFER,data,gl.DYNAMIC_DRAW);
+        gl.enableVertexAttribArray(3);gl.vertexAttribPointer(3,2,gl.FLOAT,false,0,0);gl.vertexAttribDivisor(3,1);
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,mesh.idx);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,box.indices,gl.STATIC_DRAW);
-        gl.bindVertexArray(null);
       }
 
       // ---- 运行状态：静止后彻底休眠（不再请求 rAF），由指针事件或定时器唤醒 ----
-      var awake=true,running=false,wakeTimer=0,lastTime=0,slowFrames=0,warmup=0;
+      var awake=true,running=false,wakeTimer=0,paceTimer=0,lastTime=0,slowFrames=0,warmup=0;
+      var pacing=0,paced=false; // 动态帧率档位：0=rAF(60fps) 1=30fps 2=20fps 3=15fps
       var rectL=0,rectT=0,rectW=1,rectH=1; // 容器位置缓存，pointermove 不再触发 getBoundingClientRect
       var dprScale=1,pixelRatio=1;         // 自适应分辨率：默认 1（= 组件原始的 devicePixelRatio≤2）
       var reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -315,7 +319,7 @@ void main(){
         var pr=Math.max(1,Math.min(window.devicePixelRatio||1,2)*dprScale);
         var cw=Math.floor(width*pr),ch=Math.floor(viewHeight*pr);
         var changed=false;
-        if(canvas.width!==cw||canvas.height!==ch){canvas.width=cw;canvas.height=ch;changed=true;}
+        if(canvas.width!==cw||canvas.height!==ch){canvas.width=cw;canvas.height=ch;gl.viewport(0,0,cw,ch);changed=true;}
         pixelRatio=pr;
         updateProjection(width,viewHeight);
         var needed=Math.ceil(((width+viewHeight*2)/cellSize)*1.1)+4;
@@ -362,7 +366,8 @@ void main(){
         var half=(size-1)/2;
         tx=hitX+half;tz=hitZ+half;hasTarget=true;
         idleTime=0;quietTime=0;autoMode=false;
-        if(!running)wake();
+        pacing=0; // 交互立即回到 60fps
+        if(!running||paceTimer)wake();
       }
 
       // 沿指针上一帧到这一帧的路径拖动刷子
@@ -408,15 +413,6 @@ void main(){
         }
       }
 
-      function draw(){
-        gl.viewport(0,0,canvas.width,canvas.height);
-        gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-        gl.uniformMatrix4fv(U.uViewProj,false,viewProj);
-        gl.bindVertexArray(mesh.vao);
-        gl.drawElementsInstanced(gl.TRIANGLES,INDEX_COUNT,gl.UNSIGNED_SHORT,0,size*size);
-        gl.bindVertexArray(null);
-      }
-
       function update(delta){
         if(!mesh)return;
         idleTime+=delta;
@@ -435,22 +431,29 @@ void main(){
         }
         applyPointer();
         if(!awake){lastEnergy=0;return;}
-        accumulator=Math.min(accumulator+delta,STEP*8);
+        accumulator=Math.min(accumulator+delta,STEP*12);
         while(accumulator>=STEP){step();accumulator-=STEP;}
         // 混合最近两次模拟状态，任意刷新率下运动都顺滑
-        var alpha=accumulator/STEP,wave=0,light=0;
-        var h=height,v=velocity,g=glowField,lh=lastHeight,d=display,len=h.length,k;
+        var alpha=accumulator/STEP,wave=0,light=0,vmax=0;
+        var h=height,v=velocity,g=glowField,lh=lastHeight,d=data,len=h.length,k;
         for(k=0;k<len;k++){
-          var hk=h[k];
-          d[k]=lh[k]+(hk-lh[k])*alpha;
-          var w1=Math.abs(hk),w2=Math.abs(v[k])*20;
+          var hk=h[k],vk=v[k];
+          d[k*2]=lh[k]+(hk-lh[k])*alpha;
+          d[k*2+1]=g[k];
+          var av=vk<0?-vk:vk,w1=hk<0?-hk:hk,w2=av*20;
           if(w1>wave)wave=w1;
           if(w2>wave)wave=w2;
+          if(av>vmax)vmax=av;
           if(g[k]>light)light=g[k];
         }
-        gl.bindBuffer(gl.ARRAY_BUFFER,mesh.hbuf);gl.bufferSubData(gl.ARRAY_BUFFER,0,d);
-        gl.bindBuffer(gl.ARRAY_BUFFER,mesh.gbuf);gl.bufferSubData(gl.ARRAY_BUFFER,0,g);
-        draw();
+        gl.bindBuffer(gl.ARRAY_BUFFER,mesh.dbuf);gl.bufferSubData(gl.ARRAY_BUFFER,0,d);
+        // 一次 clear + 一次实例化绘制，VAO/程序/矩阵/视口都已是常驻状态
+        gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+        gl.drawElementsInstanced(gl.TRIANGLES,INDEX_COUNT,gl.UNSIGNED_SHORT,0,size*size);
+        // 动态帧率：把最大速度换算成 60fps 下每帧屏幕位移（CSS px），位移越小事越少渲染
+        // 阈值保证降帧后每帧位移仍 < 0.3px：>0.15px→60fps，0.075~0.15→30fps，0.03~0.075→20fps，<0.03→15fps
+        var px=vmax*PX_PER_FRAME;
+        pacing=px>.15?0:px>.075?1:px>.03?2:3;
         lastEnergy=wave;
         var energy=wave>light?wave:light;
         // 表面完全平静后停止渲染，进入休眠（下一次推动/自动波纹会把它唤醒）
@@ -461,7 +464,7 @@ void main(){
       function sleep(){
         lastTime=0;
         if(wakeTimer){clearTimeout(wakeTimer);wakeTimer=0;}
-        if(!idleAllowed())return;
+        if(document.hidden||!idleAllowed())return;
         var wait=autoMode?1.8-idleTimer:(idleDelay-quietTime)+(idleTime>SETTLE_AFTER?0:SETTLE_AFTER-idleTime);
         if(wait<.05)wait=.05;
         wakeTimer=setTimeout(idleWake,wait*1000);
@@ -474,12 +477,25 @@ void main(){
       }
       function scheduleFrame(){
         if(running)return;
-        running=true;
+        running=true;paced=false;
         requestAnimationFrame(frame);
+      }
+      // 帧尾调度：pacing=0 走 rAF 对齐垂直同步；否则先用定时器跳过若干帧再交给 rAF
+      function scheduleNext(){
+        if(running)return;
+        running=true;
+        if(pacing&&!document.hidden){
+          paced=true;
+          paceTimer=setTimeout(function(){paceTimer=0;requestAnimationFrame(frame);},16.8*pacing);
+        }else{
+          paced=false;
+          requestAnimationFrame(frame);
+        }
       }
       function wake(){
         if(wakeTimer){clearTimeout(wakeTimer);wakeTimer=0;}
-        awake=true;lastTime=0;
+        if(paceTimer){clearTimeout(paceTimer);paceTimer=0;running=false;}
+        awake=true;lastTime=0;pacing=0;
         scheduleFrame();
       }
       function frame(now){
@@ -487,20 +503,24 @@ void main(){
         var raw=lastTime?now-lastTime:0;
         var delta=raw?Math.min(raw/1000,.1):0;
         lastTime=now;
-        // 帧时间监测：连续掉帧（<~35fps）才逐级降低渲染分辨率，正常设备保持组件原始的 2x 上限
-        if(raw&&pixelRatio>1){
+        // 帧时间监测：连续掉帧（<~35fps）才逐级降低渲染分辨率；主动降帧的帧不参与统计
+        if(raw&&pixelRatio>1&&!paced){
           if(warmup>10){
             if(raw>28)slowFrames++;else slowFrames=Math.max(0,slowFrames-2);
             if(slowFrames>=24){slowFrames=0;warmup=0;dprScale*=.8;resize();}
           }else warmup++;
         }
         update(delta);
-        if(awake)scheduleFrame();else sleep();
+        if(awake)scheduleNext();else sleep();
       }
 
       function onMotionChange(){if(!running)sleep();}
       if(reducedMotion.addEventListener)reducedMotion.addEventListener('change',onMotionChange);
       else if(reducedMotion.addListener)reducedMotion.addListener(onMotionChange);
+      document.addEventListener('visibilitychange',function(){
+        if(document.hidden){if(wakeTimer){clearTimeout(wakeTimer);wakeTimer=0;}}
+        else if(!running&&!wakeTimer)sleep();
+      });
       window.addEventListener('pointermove',onPointerMove,{passive:true});
       new ResizeObserver(resize).observe(container);
       resize();
