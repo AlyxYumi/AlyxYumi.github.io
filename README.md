@@ -1,6 +1,6 @@
 # 玉米
 
-> 别催了别催了，在写了在写了。
+> 。
 
 先说地址：https://alyxyumi.github.io/
 在线就能玩，不用装东西。……哦，标题为什么叫玉米？。
@@ -17,7 +17,7 @@ HTML ，。
  
 - `yumi.html`：游戏中心，。
 
-游戏好像有十个，反正差不多：
+游戏：
 
 - `13-raycaster.html` 射线迷宫，光线投射 FPS。用 2D canvas 手写的，别问为什么。
 - `06-dj.html` 双盘打碟台，浏览器 DJ，Web Audio。
@@ -51,13 +51,7 @@ License：© 2026 Yumi，保留所有权利。想拿去干嘛？……你也可�
 联系：GitHub / Bilibili
 - https://github.com/AlyxYumi
 - https://space.bilibili.com/3706977265912740
-
-
-
-
-
-
-
-
-
+<br>
+<br>
+<br>
 才、才没有期待你给 Star 呢。
